@@ -1,0 +1,10 @@
+[project]
+name = "opaperidian"
+version = "0.1.0"
+description = "claude-backed scientific paper analyzer for obsidian"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=0.76.0",
+    "python-dotenv>=1.2.1",
+]
