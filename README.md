@@ -51,17 +51,46 @@ echo "ANTHROPIC_API_KEY=your_api_key_here" > .env
 ```bash
 # プロンプトファイルの確認（重要：分析品質に直結）
 ls prompts/system_prompt.md
+
+# 2-tier分析用プロンプト（paper_analyzer_improved.py使用時）
+ls prompts/system_prompt_tier1.md
+ls prompts/system_prompt_tier2.md
 ```
 
 ## 💫 使い方
 
 ### CLI実行
+
+#### `paper_analyzer.py`（シンプル版）
 ```bash
 # 単一論文分析
 uv run python paper_analyzer.py path/to/paper.pdf --language ja
 
 # バッチ処理
 uv run python paper_analyzer.py dummy.pdf --batch /path/to/pdf_folder --output /path/to/output
+```
+
+#### `paper_analyzer_improved.py`（2-tier版）
+```bash
+# 単一論文分析（Tier 1 + Tier 2）
+uv run python paper_analyzer_improved.py path/to/paper.pdf --language ja
+
+# Tier 1のみ（Sonnet、高速・低コスト）
+uv run python paper_analyzer_improved.py path/to/paper.pdf --tier tier1
+
+# Tier 2のみ（Opus、深い分析）
+uv run python paper_analyzer_improved.py path/to/paper.pdf --tier tier2
+
+# モデルを指定して実行
+uv run python paper_analyzer_improved.py path/to/paper.pdf \
+  --tier1-model claude-sonnet-4-6 \
+  --tier2-model claude-opus-4-6
+
+# バッチ処理
+uv run python paper_analyzer_improved.py dummy.pdf \
+  --batch /path/to/pdf_folder \
+  --output /path/to/output \
+  --tier both
 ```
 
 ### Obsidian統合
@@ -87,6 +116,8 @@ tags: [paper, analysis, machine-learning]
 ## 🎛️ カスタマイズ
 
 ### システムプロンプト編集
+
+#### シンプル版
 [prompts/system_prompt.md](prompts/system_prompt.md)を編集して分析観点を調整：
 - 重点分析領域の指定
 - アウトプット形式の変更
@@ -94,13 +125,39 @@ tags: [paper, analysis, machine-learning]
 
 **注意**: プロンプトファイルが見つからない場合、フォールバック用のミニマルプロンプトが使用されます。
 
+#### 2-tier版
+- [prompts/system_prompt_tier1.md](prompts/system_prompt_tier1.md): Tier 1（骨格把握）用プロンプト
+- [prompts/system_prompt_tier2.md](prompts/system_prompt_tier2.md): Tier 2（深い方法論的分析）用プロンプト
+
+**注意**: 2-tierプロンプトはどちらも必須です。見つからない場合はエラーになります。
+
 ### Obsidianテンプレート調整
 [obsidian_note_template.md](obsidian_note_template.md)内の`workingDir`パスを環境に合わせて変更してください。
 
 ### コマンドオプション
+
+#### 共通
 - `--language ja|en`: 出力言語選択
 - `--keep-file`: Files API上のファイル保持
+
+#### シンプル版（`paper_analyzer.py`）
 - `--system-prompt`: カスタムプロンプトファイル指定
+
+#### 2-tier版（`paper_analyzer_improved.py`）
+- `--tier tier1|tier2|both`: 実行するTier（デフォルト: `both`）
+- `--tier1-model`: Tier 1で使用するモデル（デフォルト: `claude-sonnet-4-6`）
+- `--tier2-model`: Tier 2で使用するモデル（デフォルト: `claude-opus-4-6`）
+- `--tier1-prompt`: Tier 1用カスタムプロンプトファイル指定
+- `--tier2-prompt`: Tier 2用カスタムプロンプトファイル指定
+
+### コスト追跡
+`paper_analyzer_improved.py`は分析結果末尾にAPIコストレポートを自動出力します：
+
+| Tier | Model | Input tokens | Output tokens | Cost (USD) |
+|------|-------|-------------|--------------|------------|
+| Tier 1 | `claude-sonnet-4-6` | ... | ... | $x.xxxx |
+| Tier 2 | `claude-opus-4-6` | ... | ... | $x.xxxx |
+| **合計** | | | | **$x.xxxx** |
 
 ## 🔮 拡張案
 
@@ -126,11 +183,13 @@ tags: [paper, analysis, machine-learning]
 
 ```
 opaperidian/
-├── paper_analyzer.py           # メインロジック + CLI
-├── single_analyze.py           # 使用例
+├── paper_analyzer.py           # シンプル版: メインロジック + CLI
+├── paper_analyzer_improved.py  # 2-tier版: Sonnet→Opus + コスト追跡
 ├── main.py                     # 予備エントリポイント
 ├── prompts/
-│   └── system_prompt.md        # 分析プロンプト（重要）
+│   ├── system_prompt.md        # シンプル版用プロンプト
+│   ├── system_prompt_tier1.md  # 2-tier版 Tier 1（骨格把握）プロンプト
+│   └── system_prompt_tier2.md  # 2-tier版 Tier 2（深い分析）プロンプト
 ├── papers/                     # サンプルPDF置き場
 ├── obsidian_note_template.md   # Obsidianノートテンプレート
 ├── pyproject.toml              # プロジェクト設定
