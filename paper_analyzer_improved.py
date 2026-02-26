@@ -91,7 +91,7 @@ class PaperAnalyzer:
             str: file_id
         """
         print(f"📤 Uploading: {Path(pdf_path).name}")
-        file_response = self.client.files.upload(
+        file_response = self.client.beta.files.upload(
             file=(Path(pdf_path).name, open(pdf_path, "rb"), "application/pdf")
         )
         file_id = file_response.id
@@ -117,6 +117,9 @@ class PaperAnalyzer:
             model=model,
             max_tokens=8192,
             system=system,
+            extra_headers={
+                    "anthropic-beta": "files-api-2025-04-14"
+                },
             messages=messages,
         )
 
@@ -268,7 +271,7 @@ class PaperAnalyzer:
     def delete_file(self, file_id: str):
         """アップロードしたファイルを削除"""
         try:
-            self.client.files.delete(file_id)
+            self.client.beta.files.delete(file_id)
             print(f"🗑️  Deleted file: {file_id}")
         except Exception as e:
             print(f"⚠️  Failed to delete file {file_id}: {e}")
@@ -276,7 +279,7 @@ class PaperAnalyzer:
     def list_files(self):
         """アップロード済みファイルの一覧を取得"""
         try:
-            files = self.client.files.list()
+            files = self.client.beta.files.list()
             return files.data
         except Exception as e:
             print(f"❌ Error listing files: {e}")
