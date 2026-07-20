@@ -234,6 +234,71 @@ def test_main_returns_1_when_single_run_raises(
     assert exit_code == 1
 
 
+def test_batch_failure_tail_line_is_not_celebratory(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+    monkeypatch.setattr(
+        cli, "build_provider", lambda provider, env: FakeProvider(fail=True)
+    )
+    pdf_folder = tmp_path / "pdfs"
+    pdf_folder.mkdir()
+    (pdf_folder / "paper1.pdf").write_bytes(b"fake-pdf")
+    (pdf_folder / "paper2.pdf").write_bytes(b"fake-pdf")
+    output_folder = tmp_path / "out"
+
+    argv = [
+        str(tmp_path / "dummy.pdf"),
+        "--batch",
+        str(pdf_folder),
+        "--output",
+        str(output_folder),
+        *_prompt_args(tmp_path),
+    ]
+    exit_code = cli.main(argv)
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    non_empty_lines = [line for line in captured.out.splitlines() if line.strip()]
+    tail_line = non_empty_lines[-1]
+    assert not tail_line.startswith("✨")
+    assert "2" in tail_line
+
+
+def test_batch_success_tail_line_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+    monkeypatch.setattr(
+        cli, "build_provider", lambda provider, env: FakeProvider()
+    )
+    pdf_folder = tmp_path / "pdfs"
+    pdf_folder.mkdir()
+    (pdf_folder / "paper1.pdf").write_bytes(b"fake-pdf")
+    output_folder = tmp_path / "out"
+
+    argv = [
+        str(tmp_path / "dummy.pdf"),
+        "--batch",
+        str(pdf_folder),
+        "--output",
+        str(output_folder),
+        *_prompt_args(tmp_path),
+    ]
+    exit_code = cli.main(argv)
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    non_empty_lines = [line for line in captured.out.splitlines() if line.strip()]
+    tail_line = non_empty_lines[-1]
+    assert tail_line.startswith("✨")
+    assert "1" in tail_line
+
+
 def test_main_returns_0_when_single_run_succeeds(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

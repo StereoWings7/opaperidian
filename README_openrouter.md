@@ -1,5 +1,10 @@
 # README_openrouter.md — OpenRouter モデル対応
 
+> **ステータス: 2026-07-20 に完了。** 現在の使い方は [README.md](README.md) を
+> 参照してください。実装との差分（本ドキュメント執筆時点からの後知恵の変更）は
+> 各モジュールの docstring が正です（例:
+> `opaperidian/openrouter_provider.py`）。
+
 `paper_analyzer_improved.py`（2-tier版）を、Anthropic 直叩き固定から
 **プロバイダ差し替え可能**な構造に変え、OpenRouter 経由の任意モデルを
 Tier 1 / Tier 2 に指定できるようにする。
@@ -121,26 +126,26 @@ TDD の RED はすべて**ネットワークを叩かないダブル**で書く�
 
 ## 📶 増分の依存順序（planner 向け）
 
-1. **テスト基盤 + コスト計算の切り出し**（`MODEL_PRICING` / `calculate_cost` /
+1. ✅ **テスト基盤 + コスト計算の切り出し**（`MODEL_PRICING` / `calculate_cost` /
    `format_cost_report` を回帰テストで固定し、「コスト不明」概念を導入）
-2. **`PaperProvider` 抽象と `DocumentRef` / `CompletionResult` の導入**
-3. **`AnthropicProvider`**（現行挙動の移設。ここまでで外部挙動は不変）
-4. **`PaperAnalyzer` をプロバイダ経由に付け替え**（Anthropic 固有語彙の除去）
-5. **`OpenRouterProvider`**
-6. **CLI 配線**（`--provider`、プロバイダ別デフォルトモデル・キー名、フロントマター）
+2. ✅ **`PaperProvider` 抽象と `DocumentRef` / `CompletionResult` の導入**
+3. ✅ **`AnthropicProvider`**（現行挙動の移設。ここまでで外部挙動は不変）
+4. ✅ **`PaperAnalyzer` をプロバイダ経由に付け替え**（Anthropic 固有語彙の除去）
+5. ✅ **`OpenRouterProvider`**
+6. ✅ **CLI 配線**（`--provider`、プロバイダ別デフォルトモデル・キー名、フロントマター）
    + **`batch_analyze` の失敗報告の是正**（下記「積み残し A-2」）
-7. **README.md 更新** + **計画ファイルの版管理**（下記「積み残し A-1」）
+7. ✅ **README.md 更新** + **計画ファイルの版管理**（下記「積み残し A-1」）
 
 ### 積み残し（2026-07-20 に棚卸し・対応増分を確定）
 
-**A-1 → 増分7**: `.gitignore` が `.claude/` を丸ごと無視しているため、
+**A-1 → 増分7 ✅完了**: `.gitignore` が `.claude/` を丸ごと無視しているため、
 `.claude/plans/` にある各増分の計画ファイルが**版管理されていない**。
 そこには「なぜその例外型を選んだか」「スキーマ検証でどの要求が誤りと判明したか」
 「PDF エンジンの選定根拠と課金」など、**コードからは復元できない意思決定の記録**が
 入っている。無視対象を `.claude/settings*.json` 等に絞り、計画ファイルは追跡する
 （または `docs/decisions/` へ移す）。
 
-**A-2 → 増分6**: `analyze_paper` は例外を握り潰して
+**A-2 → 増分6 ✅完了**: `analyze_paper` は例外を握り潰して
 `"# Error\n\n分析中にエラーが発生しました: ..."` という**文字列を返す**。
 `batch_analyze` はそれをそのまま `.md` に書き出し、`status: "success"` として
 記録し、末尾に「Batch analysis complete」と表示する。つまり**全件 API エラーでも

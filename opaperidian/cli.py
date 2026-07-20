@@ -178,9 +178,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 tier=args.tier,
             )
             failed = sum(1 for entry in results if entry.error is not None)
-            print(
-                f"\n✨ Batch processing completed: {len(results)} papers processed"
-            )
+            total = len(results)
+            if failed > 0:
+                print(
+                    f"\n⚠️  Batch processing finished with failures: "
+                    f"{failed}/{total} papers failed"
+                )
+            else:
+                print(f"\n✨ Batch processing completed: {total} papers processed")
             return 1 if failed > 0 else 0
 
         print(f"🚀 Tier 1: {tier1_model} / Tier 2: {tier2_model}")
