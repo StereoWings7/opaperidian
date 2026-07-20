@@ -136,7 +136,15 @@ def test_complete_request_includes_file_parser_plugin() -> None:
     assert FILE_PARSER_PLUGIN_ID in json.dumps(body)
 
 
-def test_complete_request_enables_usage_accounting() -> None:
+def test_complete_request_omits_deprecated_usage_field() -> None:
+    """``usage: {"include": true}`` を送らないことを固定する。
+
+    当初はこの指定を送っていたが、OpenRouter 公式ドキュメントで
+    「非推奨・効果なし。usage は常に自動で全レスポンスに含まれる」と
+    確認できたため削除した。誰かが再び追加しないための回帰テスト。
+    コストが実際に取れることは
+    ``test_complete_uses_provider_reported_cost`` が固定している。
+    """
     client = FakeHTTPClient(FakeResponse(200, _success_payload()))
     provider = OpenRouterProvider(client)
     document = DocumentRef(
@@ -148,7 +156,7 @@ def test_complete_request_enables_usage_accounting() -> None:
     )
 
     _, body = client.post_calls[0]
-    assert body["usage"] == {"include": True}
+    assert "usage" not in body
 
 
 def test_complete_returns_text_and_token_usage() -> None:

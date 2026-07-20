@@ -4,18 +4,29 @@ OpenAI 互換の ``POST /api/v1/chat/completions`` を使い、PDF を base64 �
 data URL としてリクエストに埋め込む（Anthropic のようなアップロードは
 行わない）。README_openrouter.md の設計意図に沿う。
 
-## スキーマの出所（未検証）
+## スキーマの出所（2026-07-20 に公式ドキュメントで検証済み）
 
-この増分では WebFetch 相当の手段（ネットワーク到達可能なツール）が
-使えなかった（Bash 経由の外部通信もサンドボックスにより拒否された）ため、
-OpenRouter 公式ドキュメントには**未照会**。README_openrouter.md に書かれた
-形（フィールド名・プラグイン ID・usage accounting の指定方法）をそのまま
-採用している。**未検証**であり、保証ではない。
+当初は公式ドキュメントに照会できず未検証のまま実装したが、後日
+OpenRouter 公式ドキュメントと突き合わせて次を確認した:
 
-修正が必要になった場合の変更点は次の3箇所に閉じ込めてある:
+- エンドポイント・``Authorization: Bearer``・file パートの形
+  （``{"type": "file", "file": {"filename", "file_data"}}``）・
+  ``file_data`` に data URL 接頭辞が必要なこと・``plugins`` の形・
+  ``choices[0].message.content`` / ``usage.prompt_tokens`` /
+  ``usage.completion_tokens`` / ``usage.cost`` — **いずれも実装どおりで正しい**
+- ``HTTP-Referer`` / ``X-Title`` は**任意**（送らなくてよい）
+- 旧 ``pdf-text`` エンジンは**非推奨**で ``cloudflare-ai`` に自動リダイレクト
+  されるため、既定を ``cloudflare-ai`` に変更した
+- ``usage: {"include": true}`` は**非推奨・効果なし**（usage は常に自動で
+  全レスポンスに含まれる）。当初は送っていたが、検証後に削除した
+- ``usage.cost`` の単位は公式ドキュメント上「クレジット」と表記される。
+  本実装は ``CompletionResult.cost_usd`` に格納しており、Anthropic 側の
+  USD 建てコストと同じフィールドで扱っている点に留意
+
+スキーマ変更が必要になった場合の変更点は、引き続き次の3箇所に閉じている:
 
 - リクエストボディを組み立てる純関数 ``_build_request_body``
-  （file パート・``plugins``・``usage.include`` の形はここだけに現れる）
+  （file パート・``plugins`` の形はここだけに現れる）
 - レスポンスを解析する純関数 ``_parse_completion_response``
   （``choices[0].message.content`` / ``usage.prompt_tokens`` /
   ``usage.completion_tokens`` / ``usage.cost`` のキー名はここだけに現れる）
@@ -49,13 +60,22 @@ DATA_URL_PREFIX = "data:application/pdf;base64,"
 #: PDF をテキスト化する OpenRouter プラグインの ID。
 FILE_PARSER_PLUGIN_ID = "file-parser"
 
-#: ``file-parser`` プラグインの既定エンジン。本ツールの主用途である科学論文
-#: PDF は通常テキスト埋め込み済みのため、無料の ``pdf-text`` を既定とする。
-#: スキャン PDF 等で OCR が必要な場合は別エンジン（``mistral-ocr`` 等、有料・
-#: ページ課金）が要るが、それはコストレポートに現れない課金を黙って発生させ
-#: ないためユーザーが明示的に選ぶべきものであり、設定可能化（CLIフラグ等）
-#: はスコープ外（README_openrouter.md §🏗️ OpenRouterProvider）。
-DEFAULT_PDF_ENGINE = "pdf-text"
+#: ``file-parser`` プラグインの既定エンジン。公式ドキュメントで確認できる
+#: エンジンは3つ:
+#:
+#: - ``cloudflare-ai``: Cloudflare Workers AI で PDF を markdown 化。**無料**
+#: - ``mistral-ocr``: スキャン文書・画像入り PDF 向け。**$2 / 1,000ページ**
+#: - ``native``: モデルのネイティブファイル入力。入力トークンとして課金
+#:
+#: 無料の ``cloudflare-ai`` を既定とする。**エンジンを明示しない場合の
+#: OpenRouter 既定は native → 非対応なら mistral-ocr** であり、黙って有料側に
+#: 落ちるため、常に明示的に指定する。有料エンジンの課金はこのツールの
+#: コストレポートに現れないので、選択はユーザーに委ねるべきものだが、
+#: 設定可能化（CLIフラグ等）はスコープ外
+#: （README_openrouter.md §🏗️ OpenRouterProvider）。
+#:
+#: 旧 ``pdf-text`` は非推奨で、``cloudflare-ai`` に自動リダイレクトされる。
+DEFAULT_PDF_ENGINE = "cloudflare-ai"
 
 #: OpenRouter API のベース URL。
 BASE_URL = "https://openrouter.ai/api/v1"
@@ -94,8 +114,11 @@ def _build_request_body(
 ) -> dict[str, object]:
     """chat completions リクエストボディを組み立てる（純関数）。
 
-    file パート・``plugins``・``usage.include`` の形はこの関数の中だけに
-    現れる（README_openrouter.md §🏗️ OpenRouterProvider の設計意図）。
+    file パート・``plugins`` の形はこの関数の中だけに現れる
+    （README_openrouter.md §🏗️ OpenRouterProvider の設計意図）。
+
+    usage accounting を有効化する指定は送らない。``usage: {"include": true}``
+    は非推奨で効果がなく、usage は常に自動で全レスポンスに含まれる。
     """
     messages: list[object] = [
         {"role": "system", "content": system},
@@ -120,7 +143,6 @@ def _build_request_body(
         "model": model,
         "messages": messages,
         "plugins": plugins,
-        "usage": {"include": True},
     }
 
 
