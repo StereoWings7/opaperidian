@@ -45,6 +45,7 @@ Protocol 上も呼び出し上も ``betas`` は渡さない。``beta.messages.cr
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import List, Protocol, Sequence, runtime_checkable
 
@@ -204,4 +205,4 @@ class AnthropicProvider:
         try:
             self._client.beta.files.delete(document.handle)
         except Exception as exc:
-            print(f"⚠️  Failed to delete file {document.handle}: {exc}")
+            print(f"⚠️  Failed to delete file {document.handle}: {exc}", file=sys.stderr)

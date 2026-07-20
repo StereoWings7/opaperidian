@@ -227,7 +227,7 @@ def test_release_document_swallows_delete_error(capsys: pytest.CaptureFixture[st
     provider.release_document(document)
 
     captured = capsys.readouterr()
-    assert "file_abc" in captured.out
+    assert "file_abc" in captured.err
 
 
 def test_anthropic_provider_satisfies_paper_provider_protocol(tmp_path: Path) -> None:
