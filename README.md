@@ -221,9 +221,11 @@ OpenRouter経由の場合、PDFはOpenRouterの`file-parser`プラグインで�
 **有料エンジンの課金はこのツールのコストレポートには現れません。**
 
 ### 実API疎通について
-全テストはネットワークを叩かないダブル（テスト用の代替実装）に対して緑であり、
-OpenRouter経由の実API疎通実績はまだありません。`--provider openrouter`を
-初めて使う際は、小さいPDFで試すなど慎重に確認してください。設計判断の詳細は
+全テストはネットワークを叩かないダブル（テスト用の代替実装）に対して緑です。
+そのうえで、**OpenRouter経由の実行は2026-07-20に実APIで動作を確認済み**です
+（`--provider openrouter` + `--tier1-model` / `--tier2-model` 明示）。
+一方、リファクタリング後のAnthropic直接経路（`--provider anthropic`）は
+実APIでの再確認をまだ行っていません。設計判断の詳細は
 [README_openrouter.md](README_openrouter.md)を参照してください。
 
 ## 🔮 拡張案
