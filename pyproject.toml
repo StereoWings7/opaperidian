@@ -20,5 +20,5 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.mypy]
-files = ["opaperidian", "tests"]
+files = ["opaperidian", "tests", "paper_analyzer_improved.py"]
 strict = true
