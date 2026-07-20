@@ -1,0 +1,134 @@
+# README_openrouter.md — OpenRouter モデル対応
+
+`paper_analyzer_improved.py`（2-tier版）を、Anthropic 直叩き固定から
+**プロバイダ差し替え可能**な構造に変え、OpenRouter 経由の任意モデルを
+Tier 1 / Tier 2 に指定できるようにする。
+
+## 🎯 ゴール
+
+```bash
+# 現状どおり（Anthropic 直、デフォルト）
+uv run python paper_analyzer_improved.py paper.pdf
+
+# OpenRouter 経由
+uv run python paper_analyzer_improved.py paper.pdf \
+  --provider openrouter \
+  --tier1-model google/gemini-3-pro \
+  --tier2-model anthropic/claude-opus-4.6
+```
+
+## 🧱 スコープ
+
+- **対象**: `paper_analyzer_improved.py`（2-tier版）のみ。
+- **対象外**: `paper_analyzer.py`（シンプル版）は Anthropic 専用のまま据え置く。
+- **対象外**: Obsidian テンプレート／プロンプト内容の変更。
+
+## 🏗️ 設計方針
+
+### プロバイダ抽象（`PaperProvider`）
+
+`PaperAnalyzer` は「PDFを渡してテキストとトークン使用量を返すもの」としか
+会話しない。Anthropic 固有の Files API も OpenRouter 固有の base64 も、
+プロバイダ実装の内側に閉じ込める。
+
+想定インターフェース（Protocol / ABC）:
+
+| メソッド | 責務 |
+|---|---|
+| `prepare_document(pdf_path) -> DocumentRef` | PDF を「以降のリクエストで参照できる形」にする |
+| `complete(model, system, user_text, document) -> CompletionResult` | 1回の生成。テキストと使用量・コストを返す |
+| `release_document(document)` | 後始末（Anthropic はファイル削除、OpenRouter は no-op） |
+
+- `DocumentRef`: プロバイダ内部表現を包む値オブジェクト（Anthropic は `file_id`、
+  OpenRouter は `filename` + base64 データ）。
+- `CompletionResult`: `text` / `input_tokens` / `output_tokens` / `cost_usd`。
+  `cost_usd` は「プロバイダが権威を持つ」— OpenRouter は API が返す実コスト、
+  Anthropic は既存の `MODEL_PRICING` テーブルから算出。
+
+### AnthropicProvider
+
+現行実装の移設。挙動を変えない。
+
+- `prepare_document`: `client.beta.files.upload`（`anthropic-beta: files-api-2025-04-14`）
+- `complete`: `client.messages.create` + `{"type":"document","source":{"type":"file","file_id":...}}`
+- `release_document`: `client.beta.files.delete`
+- コスト: `MODEL_PRICING` にヒットしない未知モデルは 0.0 ではなく
+  **「不明」として扱える形**にする（コスト表で `n/a` 表示できること）。
+
+### OpenRouterProvider
+
+OpenAI 互換 `chat/completions`（`https://openrouter.ai/api/v1`）を使う。
+
+- `prepare_document`: PDF を読んで base64 化するだけ（アップロードなし）。
+- `complete`: メッセージに
+  - `{"type": "text", "text": ...}`
+  - `{"type": "file", "file": {"filename": ..., "file_data": "data:application/pdf;base64,..."}}`
+  を並べ、リクエストに `plugins: [{"id": "file-parser", "pdf": {"engine": ...}}]` を付ける。
+- 使用量: `usage.prompt_tokens` / `usage.completion_tokens`。コストは
+  `usage: {"include": true}` で返る `usage.cost`（USD）を採用する。
+- `release_document`: no-op。
+- APIキー: `OPENROUTER_API_KEY`。
+
+> ⚠️ 実装時に OpenRouter 公式ドキュメントで
+> file パート・`plugins`・`usage.include` の正確なスキーマを確認すること。
+> ここに書いた形は設計意図であって、フィールド名の保証ではない。
+
+### CLI
+
+- `--provider anthropic|openrouter`（デフォルト `anthropic`）を追加。
+- `--tier1-model` / `--tier2-model` のデフォルトはプロバイダ依存にする
+  （anthropic: 現行どおり `claude-sonnet-4-6` / `claude-opus-4-6`）。
+- APIキー未設定時のエラーメッセージは、選択したプロバイダのキー名を出す。
+- 出力 Markdown のフロントマターに `provider` を追加する。
+
+## ✅ 振る舞いチェック（受け入れ基準）
+
+TDD の RED はすべて**ネットワークを叩かないダブル**で書く。
+`anthropic` / `openai`（または `httpx`）クライアントは注入・差し替え可能にする。
+
+1. **コスト計算**
+   - Anthropic の既知モデルは `MODEL_PRICING` どおりに USD 換算される。
+   - **未知モデルはコスト不明として扱われ、$0.0000 と偽らない**。
+   - OpenRouter はプロバイダ由来のコストがそのままレポートに載る。
+2. **コストレポート整形**
+   - 複数 Tier のコストが表になり、合計行が出る（既存挙動を回帰テストで固定）。
+   - コスト不明の行は `n/a` になり、合計は既知分のみで計算される。
+3. **AnthropicProvider**
+   - `prepare_document` がアップロードを呼び、`file_id` を持つ `DocumentRef` を返す。
+   - `complete` が `document` ブロック付きで `messages.create` を呼ぶ。
+   - `release_document` が delete を呼ぶ。
+4. **OpenRouterProvider**
+   - `prepare_document` が PDF を読み、base64 の `DocumentRef` を返す（通信しない）。
+   - `complete` のリクエストに file パートと `file-parser` プラグインが含まれる。
+   - `usage.cost` が `CompletionResult.cost_usd` に反映される。
+   - `release_document` は何も呼ばない（例外も出さない）。
+5. **PaperAnalyzer（プロバイダ非依存）**
+   - Tier 1 の出力が Tier 2 のプロンプトに渡る。
+   - `tier="tier1"` は Tier 1 のみ、`tier="both"` は両方を連結して返す。
+   - `keep_file=False` のとき `release_document` が呼ばれ、
+     **例外発生時でも呼ばれる**。
+   - ダブルのプロバイダを差し替えるだけで、同じ分析フローが動く
+     （＝ Anthropic 固有の語彙が `PaperAnalyzer` に残っていない）。
+6. **CLI**
+   - `--provider openrouter` で OpenRouterProvider が構築される。
+   - 対応するキーが無いときに、そのキー名を含むエラーで終了する。
+
+## 🧪 テスト基盤（初回増分で整える）
+
+- `uv add --dev pytest mypy` — 現状 dev 依存なし。
+- `tests/` を新設。`uv run pytest -q` / `uv run mypy` が緑になること。
+- 型注釈は厳格。`any` 型・型アサーションは使わない。
+
+## 📶 増分の依存順序（planner 向け）
+
+1. **テスト基盤 + コスト計算の切り出し**（`MODEL_PRICING` / `calculate_cost` /
+   `format_cost_report` を回帰テストで固定し、「コスト不明」概念を導入）
+2. **`PaperProvider` 抽象と `DocumentRef` / `CompletionResult` の導入**
+3. **`AnthropicProvider`**（現行挙動の移設。ここまでで外部挙動は不変）
+4. **`PaperAnalyzer` をプロバイダ経由に付け替え**（Anthropic 固有語彙の除去）
+5. **`OpenRouterProvider`**
+6. **CLI 配線**（`--provider`、プロバイダ別デフォルトモデル・キー名、フロントマター）
+7. **README.md 更新**
+
+各増分は単体で `pytest` / `mypy` 緑を保つ。1〜4 は外部から見た挙動を
+変えない（＝既存の Anthropic 実行が壊れないことがそのまま回帰テスト）。

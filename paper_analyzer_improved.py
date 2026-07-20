@@ -2,45 +2,12 @@ import anthropic
 from pathlib import Path
 from datetime import datetime
 
-
-# --- Pricing (USD per million tokens, standard context ≤200K) ---
-MODEL_PRICING = {
-    "claude-opus-4-6": {"input": 5.00, "output": 25.00},
-    "claude-opus-4-5": {"input": 5.00, "output": 25.00},
-    "claude-sonnet-4-6": {"input": 3.00, "output": 15.00},
-    "claude-sonnet-4-5-20250929": {"input": 3.00, "output": 15.00},
-    "claude-sonnet-4-20250514": {"input": 3.00, "output": 15.00},
-    "claude-haiku-4-5-20251001": {"input": 1.00, "output": 5.00},
-}
-
-
-def calculate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
-    """トークン数からコストを計算する（USD）"""
-    pricing = MODEL_PRICING.get(model, {"input": 0.0, "output": 0.0})
-    return (input_tokens * pricing["input"] + output_tokens * pricing["output"]) / 1_000_000
-
-
-def format_cost_report(costs: list[dict]) -> str:
-    """コストレポートをMarkdown形式で生成する"""
-    lines = [
-        "",
-        "---",
-        "",
-        "## API利用コスト",
-        "",
-        "| Tier | Model | Input tokens | Output tokens | Cost (USD) |",
-        "|------|-------|-------------|--------------|------------|",
-    ]
-    total = 0.0
-    for c in costs:
-        cost = c["cost"]
-        total += cost
-        lines.append(
-            f"| {c['tier']} | `{c['model']}` | "
-            f"{c['input_tokens']:,} | {c['output_tokens']:,} | ${cost:.4f} |"
-        )
-    lines.append(f"| **合計** | | | | **${total:.4f}** |")
-    return "\n".join(lines)
+from opaperidian.cost import (
+    CostEntry,
+    calculate_cost,
+    format_cost_amount,
+    format_cost_report,
+)
 
 
 class PaperAnalyzer:
@@ -65,7 +32,7 @@ class PaperAnalyzer:
         self.client = anthropic.Anthropic(api_key=api_key)
         self.tier1_model = tier1_model
         self.tier2_model = tier2_model
-        self.costs: list[dict] = []
+        self.costs: list[CostEntry] = []
 
         # システムプロンプトの読み込み
         self.tier1_prompt = self._load_prompt(tier1_prompt_path, "prompts/system_prompt_tier1.md")
@@ -126,16 +93,18 @@ class PaperAnalyzer:
         # コスト追跡
         usage = response.usage
         cost = calculate_cost(model, usage.input_tokens, usage.output_tokens)
-        self.costs.append({
-            "tier": tier_label,
-            "model": model,
-            "input_tokens": usage.input_tokens,
-            "output_tokens": usage.output_tokens,
-            "cost": cost,
-        })
+        self.costs.append(
+            CostEntry(
+                tier=tier_label,
+                model=model,
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                cost_usd=cost,
+            )
+        )
         print(
             f"✅ [{tier_label}] Complete — "
-            f"{usage.input_tokens:,} in / {usage.output_tokens:,} out — ${cost:.4f}"
+            f"{usage.input_tokens:,} in / {usage.output_tokens:,} out — {format_cost_amount(cost)}"
         )
 
         return response.content[0].text
@@ -316,7 +285,7 @@ class PaperAnalyzer:
         print(f"\n📚 Found {total} papers to analyze\n")
 
         results = []
-        total_costs = []
+        total_costs: list[CostEntry] = []
 
         for i, pdf_file in enumerate(pdf_files, 1):
             print(f"\n[{i}/{total}] Processing: {pdf_file.name}")
@@ -353,8 +322,8 @@ tier2_model: {self.tier2_model}
                 "status": "success",
             })
 
-        # バッチサマリー
-        total_cost = sum(c["cost"] for c in total_costs)
+        # バッチサマリー（既知コストのみ合算）
+        total_cost = sum(c.cost_usd for c in total_costs if c.cost_usd is not None)
         print("\n" + "=" * 60)
         print(f"✨ Batch analysis complete!")
         print(f"   Total: {total} papers")
