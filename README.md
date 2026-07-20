@@ -2,7 +2,8 @@
 
 > **O**bsidian **Pa**per **Peri**odic **An**alyzer
 
-ClaudeのFiles APIを活用した、Obsidian連携対応の科学論文PDF分析ツールです。
+Anthropic Claude（Files API）または OpenRouter 経由の任意モデルを選んで使える、
+Obsidian連携対応の科学論文PDF分析ツールです。
 
 ## 🎯 目的
 
@@ -15,14 +16,18 @@ ClaudeのFiles APIを活用した、Obsidian連携対応の科学論文PDF分析
 
 ### Core
 - **Python 3.12+**: メインプログラミング言語
-- **Anthropic Claude**: Files APIによるPDF解析とテキスト生成
+- **マルチプロバイダ対応**: Anthropic Claude（Files API）と OpenRouter（`chat/completions`
+  経由の任意モデル）を `--provider` で切り替え可能（2-tier版のみ。詳細は後述）
 - **uv**: 高速パッケージ管理・実行環境
 
-### Dependencies
-- `anthropic`: Claude API client
-- `python-dotenv`: 環境変数管理
-- `pathlib`: ファイル操作
-- `datetime`: タイムスタンプ生成
+### Dependencies（`pyproject.toml` を正とする）
+- `anthropic`: Anthropic Claude API client（Files API）
+- `httpx`: OpenRouter への HTTPリクエスト
+- `python-dotenv`: 環境変数（`.env`）管理
+
+### Dev Dependencies
+- `pytest`: テスト
+- `mypy`: 型検査（strict）
 
 ### Integration
 - **Obsidian**: メインUIプラットフォーム
@@ -44,8 +49,20 @@ uv sync
 ### 2. API設定
 ```bash
 # .envファイル作成（.env.exampleは存在しない場合があります）
+# 必要なのは「使うプロバイダのキーだけ」です。両方書く必要はありません。
+
+# Anthropicを使う場合（--provider anthropic、デフォルト）
 echo "ANTHROPIC_API_KEY=your_api_key_here" > .env
+
+# OpenRouterだけを使う場合（--provider openrouter）はこちらだけでよい
+echo "OPENROUTER_API_KEY=your_api_key_here" > .env
 ```
+
+必要なキーは `--provider` オプション（`anthropic` | `openrouter`、
+デフォルト `anthropic`）で決まり、**選んだ側のキーだけが要求されます**。
+両方を切り替えて使いたい場合は、`.env` に2行とも書いておけば構いません。
+`paper_analyzer.py`（シンプル版）は常に Anthropic のみを使うため
+`ANTHROPIC_API_KEY` だけで動作し、`--provider` オプション自体がありません。
 
 ### 3. システムプロンプト確認
 ```bash
@@ -61,7 +78,8 @@ ls prompts/system_prompt_tier2.md
 
 ### CLI実行
 
-#### `paper_analyzer.py`（シンプル版）
+#### `paper_analyzer.py`（シンプル版・Anthropic専用）
+常に Anthropic を使用します。`--provider` オプションはありません。
 ```bash
 # 単一論文分析
 uv run python paper_analyzer.py path/to/paper.pdf --language ja
@@ -70,9 +88,9 @@ uv run python paper_analyzer.py path/to/paper.pdf --language ja
 uv run python paper_analyzer.py dummy.pdf --batch /path/to/pdf_folder --output /path/to/output
 ```
 
-#### `paper_analyzer_improved.py`（2-tier版）
+#### `paper_analyzer_improved.py`（2-tier版・プロバイダ選択対応）
 ```bash
-# 単一論文分析（Tier 1 + Tier 2）
+# 単一論文分析（Tier 1 + Tier 2、Anthropicがデフォルト）
 uv run python paper_analyzer_improved.py path/to/paper.pdf --language ja
 
 # Tier 1のみ（Sonnet、高速・低コスト）
@@ -81,10 +99,16 @@ uv run python paper_analyzer_improved.py path/to/paper.pdf --tier tier1
 # Tier 2のみ（Opus、深い分析）
 uv run python paper_analyzer_improved.py path/to/paper.pdf --tier tier2
 
-# モデルを指定して実行
+# モデルを指定して実行（Anthropic）
 uv run python paper_analyzer_improved.py path/to/paper.pdf \
   --tier1-model claude-sonnet-4-6 \
   --tier2-model claude-opus-4-6
+
+# OpenRouter経由（既定モデルを持たないため --tier1-model / --tier2-model が必須）
+uv run python paper_analyzer_improved.py path/to/paper.pdf \
+  --provider openrouter \
+  --tier1-model anthropic/claude-sonnet-4.6 \
+  --tier2-model google/gemini-3-pro
 
 # バッチ処理
 uv run python paper_analyzer_improved.py dummy.pdf \
@@ -92,6 +116,16 @@ uv run python paper_analyzer_improved.py dummy.pdf \
   --output /path/to/output \
   --tier both
 ```
+
+> **OpenRouterに既定モデルが無い理由**: OpenRouterのモデルカタログは随時
+> 入れ替わり、こちらで固定した slug がいつ無効になるか制御できません。加えて
+> 課金は選択したモデルに従って外部で発生するため、誰もレビューしていない
+> 既定モデルで黙って課金されるより、明示を要求する方が安全と判断しています
+> （`--tier1-model` / `--tier2-model` を省略するとエラー終了します）。
+> モデル slug は OpenRouter 形式（`vendor/model-name`。例:
+> `anthropic/claude-sonnet-4.6`, `google/gemini-3-pro`）で指定します。上記は
+> 例示であり、実際に利用可能な slug は [OpenRouterのモデル一覧](https://openrouter.ai/models)
+> で確認してください。
 
 ### Obsidian統合
 1. **テンプレート利用**: [obsidian_note_template.md](obsidian_note_template.md)をコピーして新しいノートを作成
@@ -129,7 +163,7 @@ tags: [paper, analysis, machine-learning]
 - [prompts/system_prompt_tier1.md](prompts/system_prompt_tier1.md): Tier 1（骨格把握）用プロンプト
 - [prompts/system_prompt_tier2.md](prompts/system_prompt_tier2.md): Tier 2（深い方法論的分析）用プロンプト
 
-**注意**: 2-tierプロンプトはどちらも必須です。見つからない場合はエラーになります。
+**注意**: 2-tierプロンプトはどちらも必須です。見つからない場合はエラーになります。プロバイダに関わらず共通です。
 
 ### Obsidianテンプレート調整
 [obsidian_note_template.md](obsidian_note_template.md)内の`workingDir`パスを環境に合わせて変更してください。
@@ -138,17 +172,21 @@ tags: [paper, analysis, machine-learning]
 
 #### 共通
 - `--language ja|en`: 出力言語選択
-- `--keep-file`: Files API上のファイル保持
+- `--keep-file`: アップロードしたファイルを保持する。Anthropicでは Files API 上の
+  ファイルを保持する動作です。OpenRouterではPDFをアップロードしないため
+  no-op（何も起きません）。
+- `--batch <folder>` / `--output <folder>`: フォルダ内のPDFを一括分析
 
-#### シンプル版（`paper_analyzer.py`）
+#### シンプル版（`paper_analyzer.py`）— Anthropic専用、`--provider`は無い
 - `--system-prompt`: カスタムプロンプトファイル指定
 
 #### 2-tier版（`paper_analyzer_improved.py`）
+- `--provider anthropic|openrouter`: 使用するプロバイダ（デフォルト: `anthropic`）
 - `--tier tier1|tier2|both`: 実行するTier（デフォルト: `both`）
-- `--tier1-model`: Tier 1で使用するモデル（デフォルト: `claude-sonnet-4-6`）
-- `--tier2-model`: Tier 2で使用するモデル（デフォルト: `claude-opus-4-6`）
-- `--tier1-prompt`: Tier 1用カスタムプロンプトファイル指定
-- `--tier2-prompt`: Tier 2用カスタムプロンプトファイル指定
+- `--tier1-model` / `--tier2-model`: Tier 1 / Tier 2 で使用するモデル。
+  デフォルトは**プロバイダ依存**です。`anthropic`は`claude-sonnet-4-6` /
+  `claude-opus-4-6`が既定。`openrouter`には既定モデルが無く、明示必須です。
+- `--tier1-prompt` / `--tier2-prompt`: Tier 1 / Tier 2用カスタムプロンプトファイル指定
 
 ### コスト追跡
 `paper_analyzer_improved.py`は分析結果末尾にAPIコストレポートを自動出力します：
@@ -158,6 +196,37 @@ tags: [paper, analysis, machine-learning]
 | Tier 1 | `claude-sonnet-4-6` | ... | ... | $x.xxxx |
 | Tier 2 | `claude-opus-4-6` | ... | ... | $x.xxxx |
 | **合計** | | | | **$x.xxxx** |
+
+単価表（`opaperidian/cost.py` `MODEL_PRICING`）に無いモデルのコストは
+`$0.0000`ではなく`n/a`と表示され、合計は既知コストの行のみで計算されます
+（コストが不明なだけであり、`$0`と偽ることはありません）。
+
+OpenRouter経由の場合はコストの算出方法が異なります。`MODEL_PRICING`は使わず、
+OpenRouter APIがレスポンスで返す実コスト（`usage.cost`。OpenRouter公式
+ドキュメント上の単位は「クレジット」）をそのまま`Cost (USD)`欄に表示します。
+
+### バッチ処理の挙動（2-tier版）
+- 1本の論文の分析に失敗しても、他の論文の処理は継続されます。
+- 失敗した論文は`.md`を書き出さず、バッチサマリに`Succeeded` / `Failed`の
+  件数が表示されます。
+- **1件でも失敗した場合、コマンドの終了コードは`1`になります**
+  （全件成功時は`0`）。CI等で失敗を検知する場合はこの終了コードを見てください。
+
+### OpenRouterのPDFエンジン
+OpenRouter経由の場合、PDFはOpenRouterの`file-parser`プラグインでテキスト化
+されます。エンジンは無料の`cloudflare-ai`固定で、CLIから変更できません
+（`opaperidian/openrouter_provider.py` `DEFAULT_PDF_ENGINE`）。これは、
+エンジンを明示しない場合の既定が有料寄りのフォールバック（`mistral-ocr`等）
+になり得るため、黙って有料側に落ちて意図せず課金されることを避ける設計です。
+**有料エンジンの課金はこのツールのコストレポートには現れません。**
+
+### 実API疎通について
+全テストはネットワークを叩かないダブル（テスト用の代替実装）に対して緑です。
+そのうえで、**OpenRouter経由の実行は2026-07-20に実APIで動作を確認済み**です
+（`--provider openrouter` + `--tier1-model` / `--tier2-model` 明示）。
+一方、リファクタリング後のAnthropic直接経路（`--provider anthropic`）は
+実APIでの再確認をまだ行っていません。設計判断の詳細は
+[README_openrouter.md](README_openrouter.md)を参照してください。
 
 ## 🔮 拡張案
 
@@ -183,26 +252,42 @@ tags: [paper, analysis, machine-learning]
 
 ```
 opaperidian/
-├── paper_analyzer.py           # シンプル版: メインロジック + CLI
-├── paper_analyzer_improved.py  # 2-tier版: Sonnet→Opus + コスト追跡
-├── main.py                     # 予備エントリポイント
+├── opaperidian/                 # コアパッケージ（プロバイダ非依存の分析ロジック）
+│   ├── cli.py                   # CLI配線: --provider・APIキー名・既定モデル解決
+│   ├── analyzer.py              # PaperAnalyzer: プロンプト読込・tier合成・コスト集計
+│   ├── provider.py              # PaperProvider抽象と値オブジェクト（DocumentRef等）
+│   ├── anthropic_provider.py    # Anthropic Files API 実装
+│   ├── openrouter_provider.py   # OpenRouter chat/completions 実装
+│   └── cost.py                  # モデル単価表とコストレポート整形
+├── paper_analyzer.py            # シンプル版: メインロジック + CLI（Anthropic専用）
+├── paper_analyzer_improved.py   # 2-tier版の薄いエントリポイント（実体は opaperidian/cli.py）
+├── main.py                      # 予備エントリポイント
 ├── prompts/
-│   ├── system_prompt.md        # シンプル版用プロンプト
-│   ├── system_prompt_tier1.md  # 2-tier版 Tier 1（骨格把握）プロンプト
-│   └── system_prompt_tier2.md  # 2-tier版 Tier 2（深い分析）プロンプト
-├── papers/                     # サンプルPDF置き場
-├── obsidian_note_template.md   # Obsidianノートテンプレート
-├── pyproject.toml              # プロジェクト設定
-├── .env                        # 環境変数
-└── README.md                   # このファイル
+│   ├── system_prompt.md         # シンプル版用プロンプト
+│   ├── system_prompt_tier1.md   # 2-tier版 Tier 1（骨格把握）プロンプト
+│   └── system_prompt_tier2.md   # 2-tier版 Tier 2（深い分析）プロンプト
+├── tests/                       # pytest によるテスト一式（ネットワークを叩かない）
+├── papers/                      # サンプルPDF置き場
+├── obsidian_note_template.md    # Obsidianノートテンプレート
+├── README_openrouter.md         # OpenRouter対応の設計記録（完了済み・作業ログとして保存）
+├── .claude/plans/                # 各増分の実装計画（設計判断の記録。版管理対象）
+├── pyproject.toml               # プロジェクト設定
+├── .env                         # 環境変数
+└── README.md                    # このファイル
 ```
 
 ## 🤝 Contributing
 
 1. Fork & Clone
 2. Feature branch作成
-3. コミット & Push
-4. Pull Request作成
+3. `uv run pytest -q` と `uv run mypy` が緑であることを確認（TDD前提。
+   `Any`型・型アサーションは使いません）
+4. コミット & Push
+5. Pull Request作成
+
+設計判断の記録（なぜその抽象を選んだか、却下した選択肢、既知のリスクなど）は
+[`.claude/plans/`](.claude/plans/)配下の各増分の計画ファイルと
+[README_openrouter.md](README_openrouter.md)にあります。
 
 ## 📜 License
 
