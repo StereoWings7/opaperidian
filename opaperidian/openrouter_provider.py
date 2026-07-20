@@ -51,6 +51,8 @@ import base64
 from pathlib import Path
 from typing import Protocol
 
+import httpx
+
 from opaperidian.provider import CompletionResult, DocumentRef
 
 #: base64 PDF の data URL 接頭辞。``prepare_document`` が ``handle`` に
@@ -82,6 +84,38 @@ BASE_URL = "https://openrouter.ai/api/v1"
 
 #: chat completions エンドポイントの ``BASE_URL`` からの相対パス。
 CHAT_COMPLETIONS_PATH = "/chat/completions"
+
+#: HTTP タイムアウト（秒）。**httpx の既定（connect/read/write/pool すべて 5 秒）
+#: をそのまま使ってはいけない。**
+#:
+#: この経路は PDF を base64 の data URL として**リクエスト本文に埋め込む**ため、
+#: ボディが元の PDF の約 4/3 倍まで膨らむ（3MB の論文なら 4MB 超）。既定の
+#: 5 秒では送信が完了せず ``httpx.WriteTimeout`` になる。応答も、2-tier の
+#: 生成が終わるまで返らないので 5 秒ではまったく足りない。
+#:
+#: 接続確立とコネクションプール待ちは短くてよい（そこが遅いなら経路の問題）。
+CONNECT_TIMEOUT_SECONDS = 10.0
+WRITE_TIMEOUT_SECONDS = 300.0
+READ_TIMEOUT_SECONDS = 600.0
+POOL_TIMEOUT_SECONDS = 10.0
+
+
+def build_http_client(api_key: str) -> httpx.Client:
+    """OpenRouter 向けに設定した ``httpx.Client`` を作る。
+
+    base_url・認証ヘッダ・タイムアウトを一箇所に集約する。ネットワークは
+    まだ発生しない（クライアントを構築するだけ）。
+    """
+    return httpx.Client(
+        base_url=BASE_URL,
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=httpx.Timeout(
+            connect=CONNECT_TIMEOUT_SECONDS,
+            write=WRITE_TIMEOUT_SECONDS,
+            read=READ_TIMEOUT_SECONDS,
+            pool=POOL_TIMEOUT_SECONDS,
+        ),
+    )
 
 
 class OpenRouterError(Exception):
@@ -211,17 +245,9 @@ class OpenRouterProvider:
     def from_api_key(cls, api_key: str) -> "OpenRouterProvider":
         """API キーから本物の ``httpx.Client`` を生成して包む。
 
-        環境変数は読まない（``OPENROUTER_API_KEY`` の読み取りは増分6の
-        CLI 配線の責務）。
+        環境変数は読まない（``OPENROUTER_API_KEY`` の読み取りは CLI の責務）。
         """
-        import httpx
-
-        return cls(
-            httpx.Client(
-                base_url=BASE_URL,
-                headers={"Authorization": f"Bearer {api_key}"},
-            )
-        )
+        return cls(build_http_client(api_key))
 
     def prepare_document(self, pdf_path: Path) -> DocumentRef:
         content = pdf_path.read_bytes()

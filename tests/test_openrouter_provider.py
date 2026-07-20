@@ -9,11 +9,17 @@ import pytest
 
 from opaperidian.cost import MODEL_PRICING, calculate_cost
 from opaperidian.openrouter_provider import (
+    BASE_URL,
     CHAT_COMPLETIONS_PATH,
+    CONNECT_TIMEOUT_SECONDS,
     DATA_URL_PREFIX,
     FILE_PARSER_PLUGIN_ID,
+    POOL_TIMEOUT_SECONDS,
+    READ_TIMEOUT_SECONDS,
+    WRITE_TIMEOUT_SECONDS,
     OpenRouterError,
     OpenRouterProvider,
+    build_http_client,
 )
 from opaperidian.provider import DocumentRef, PaperProvider, prepared_document
 
@@ -292,3 +298,34 @@ def test_openrouter_provider_satisfies_paper_provider_protocol(tmp_path: Path) -
         )
 
     assert len(client.post_calls) == 1
+
+
+def test_build_http_client_sets_generous_write_and_read_timeouts() -> None:
+    """httpx の既定タイムアウト（全項目5秒）を使わないことを固定する。
+
+    OpenRouter 経路は PDF を base64 で本文に埋め込むため、リクエストボディが
+    数MBになる。既定の5秒では大きめの論文で送信が完了せず ``WriteTimeout``
+    になる。生成待ちも5秒では足りない。
+    """
+    client = build_http_client("dummy-key")
+
+    assert client.timeout.connect == CONNECT_TIMEOUT_SECONDS
+    assert client.timeout.write == WRITE_TIMEOUT_SECONDS
+    assert client.timeout.read == READ_TIMEOUT_SECONDS
+    assert client.timeout.pool == POOL_TIMEOUT_SECONDS
+
+
+def test_build_http_client_write_and_read_exceed_httpx_default() -> None:
+    """既定5秒より十分に長いことを、具体値に依存せず固定する。"""
+    httpx_default_seconds = 5.0
+
+    assert WRITE_TIMEOUT_SECONDS > httpx_default_seconds
+    assert READ_TIMEOUT_SECONDS > WRITE_TIMEOUT_SECONDS
+
+
+def test_build_http_client_targets_openrouter_with_bearer_auth() -> None:
+    client = build_http_client("dummy-key")
+
+    # httpx は base_url を正規化して末尾に "/" を付けるため、比較時に除く。
+    assert str(client.base_url).rstrip("/") == BASE_URL
+    assert client.headers["Authorization"] == "Bearer dummy-key"
