@@ -9,6 +9,7 @@ PDF のアップロード／API 呼び出し／削除といったプロバイダ
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -21,6 +22,18 @@ from opaperidian.provider import (
 )
 
 
+@dataclass(frozen=True)
+class BatchResultEntry:
+    """``batch_analyze`` の1論文分の結果。
+
+    成否は ``error is None`` で判定する（``status`` 文字列は使わない）。
+    """
+
+    pdf: str
+    output: str | None
+    error: str | None
+
+
 class PaperAnalyzer:
     def __init__(
         self,
@@ -28,6 +41,7 @@ class PaperAnalyzer:
         *,
         tier1_model: str,
         tier2_model: str,
+        provider_name: str,
         tier1_prompt_path: str | None = None,
         tier2_prompt_path: str | None = None,
     ) -> None:
@@ -38,12 +52,14 @@ class PaperAnalyzer:
             provider: 論文分析に使うプロバイダ
             tier1_model: Tier 1で使用するモデル
             tier2_model: Tier 2で使用するモデル
+            provider_name: フロントマターの ``provider:`` 行に出すプロバイダ名
             tier1_prompt_path: Tier 1用システムプロンプトファイルのパス
             tier2_prompt_path: Tier 2用システムプロンプトファイルのパス
         """
         self._provider = provider
         self.tier1_model = tier1_model
         self.tier2_model = tier2_model
+        self.provider_name = provider_name
         self.costs: list[CostEntry] = []
 
         # システムプロンプトの読み込み
@@ -171,29 +187,24 @@ class PaperAnalyzer:
         with prepared_document(
             self._provider, pdf_path, release=not keep_file
         ) as document:
-            try:
-                # Tier 1 分析
-                tier1_result = self.analyze_tier1(document, language)
+            # Tier 1 分析
+            tier1_result = self.analyze_tier1(document, language)
 
-                if tier == "tier1":
-                    result = tier1_result
-                elif tier == "tier2":
-                    # Tier 2のみの場合でもTier 1を内部的に実行する（文脈として必要）
-                    tier2_result = self.analyze_tier2(document, tier1_result, language)
-                    result = tier2_result
-                else:
-                    # both: Tier 1 + Tier 2 を結合
-                    tier2_result = self.analyze_tier2(document, tier1_result, language)
-                    result = tier1_result + "\n\n" + tier2_result
+            if tier == "tier1":
+                result = tier1_result
+            elif tier == "tier2":
+                # Tier 2のみの場合でもTier 1を内部的に実行する（文脈として必要）
+                tier2_result = self.analyze_tier2(document, tier1_result, language)
+                result = tier2_result
+            else:
+                # both: Tier 1 + Tier 2 を結合
+                tier2_result = self.analyze_tier2(document, tier1_result, language)
+                result = tier1_result + "\n\n" + tier2_result
 
-                # コストレポートを追加
-                result += format_cost_report(self.costs)
+            # コストレポートを追加
+            result += format_cost_report(self.costs)
 
-                return result
-
-            except Exception as e:
-                print(f"❌ Error: {e}")
-                return f"# Error\n\n分析中にエラーが発生しました: {str(e)}"
+            return result
 
     def batch_analyze(
         self,
@@ -202,9 +213,13 @@ class PaperAnalyzer:
         language: str = "ja",
         keep_files: bool = False,
         tier: str = "both",
-    ) -> list[dict[str, str]]:
+    ) -> list[BatchResultEntry]:
         """
         フォルダ内の全PDF論文を一括分析
+
+        1本の論文が失敗しても他の論文の分析は継続する。失敗した論文は
+        ``.md`` を書き出さず、``BatchResultEntry.error`` に例外メッセージを
+        入れて返す（成功と偽らない。A-2 是正）。
 
         Args:
             pdf_folder: PDFが格納されたフォルダパス
@@ -225,16 +240,25 @@ class PaperAnalyzer:
 
         print(f"\n📚 Found {total} papers to analyze\n")
 
-        results: list[dict[str, str]] = []
+        results: list[BatchResultEntry] = []
         total_costs: list[CostEntry] = []
 
         for i, pdf_file in enumerate(pdf_files, 1):
             print(f"\n[{i}/{total}] Processing: {pdf_file.name}")
             print("=" * 60)
 
-            analysis = self.analyze_paper(
-                pdf_file, language=language, keep_file=keep_files, tier=tier
-            )
+            try:
+                analysis = self.analyze_paper(
+                    pdf_file, language=language, keep_file=keep_files, tier=tier
+                )
+            except Exception as e:
+                total_costs.extend(self.costs)
+                print(f"❌ Error: {e}")
+                results.append(
+                    BatchResultEntry(pdf=pdf_file.name, output=None, error=str(e))
+                )
+                continue
+
             total_costs.extend(self.costs)
 
             # ファイル名とメタデータ
@@ -247,6 +271,7 @@ class PaperAnalyzer:
 created: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
 tags: [paper, analysis]
 source: {pdf_file.name}
+provider: {self.provider_name}
 tier1_model: {self.tier1_model}
 tier2_model: {self.tier2_model}
 ---
@@ -258,18 +283,21 @@ tier2_model: {self.tier2_model}
 
             print(f"💾 Saved: {output_filepath.name}\n")
             results.append(
-                {
-                    "pdf": pdf_file.name,
-                    "output": output_filename,
-                    "status": "success",
-                }
+                BatchResultEntry(pdf=pdf_file.name, output=output_filename, error=None)
             )
 
-        # バッチサマリー（既知コストのみ合算）
+        # バッチサマリー（既知コストのみ合算。失敗した論文の既発生コストも含む）
+        succeeded = sum(1 for entry in results if entry.error is None)
+        failed = sum(1 for entry in results if entry.error is not None)
         total_cost = sum(c.cost_usd for c in total_costs if c.cost_usd is not None)
         print("\n" + "=" * 60)
-        print("✨ Batch analysis complete!")
+        if failed == 0:
+            print("✨ Batch analysis complete!")
+        else:
+            print("⚠️  Batch analysis finished with failures.")
         print(f"   Total: {total} papers")
+        print(f"   Succeeded: {succeeded}")
+        print(f"   Failed: {failed}")
         print(f"   Output: {output_folder}")
         print(f"   Total cost: ${total_cost:.4f}")
         print("=" * 60)

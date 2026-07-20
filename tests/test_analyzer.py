@@ -75,6 +75,7 @@ def make_analyzer(
     provider: FakeProvider,
     tier1_model: str = "model-1",
     tier2_model: str = "model-2",
+    provider_name: str = "fake",
 ) -> PaperAnalyzer:
     tier1_prompt_path = tmp_path / "tier1_prompt.md"
     tier2_prompt_path = tmp_path / "tier2_prompt.md"
@@ -86,6 +87,7 @@ def make_analyzer(
         tier2_model=tier2_model,
         tier1_prompt_path=str(tier1_prompt_path),
         tier2_prompt_path=str(tier2_prompt_path),
+        provider_name=provider_name,
     )
 
 
@@ -183,14 +185,21 @@ def test_release_document_not_called_when_keep_file_true(tmp_path: Path) -> None
     assert provider.calls.count("release") == 0
 
 
+def test_analyze_paper_propagates_provider_error(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeCompletion(text="", exc=RuntimeError("boom"))])
+    analyzer = make_analyzer(tmp_path, provider)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        analyzer.analyze_paper(tmp_path / "paper.pdf", keep_file=False)
+
+
 def test_release_document_called_even_when_completion_raises(tmp_path: Path) -> None:
     provider = FakeProvider([FakeCompletion(text="", exc=RuntimeError("boom"))])
     analyzer = make_analyzer(tmp_path, provider)
 
-    result = analyzer.analyze_paper(tmp_path / "paper.pdf", keep_file=False)
+    with pytest.raises(RuntimeError):
+        analyzer.analyze_paper(tmp_path / "paper.pdf", keep_file=False)
 
-    assert result.startswith("# Error")
-    assert "boom" in result
     assert provider.calls.count("release") == 1
 
 
@@ -318,8 +327,8 @@ def test_batch_analyze_writes_frontmatter_and_returns_entries(tmp_path: Path) ->
         frontmatter, _, body = content.partition("---\n\n")
         assert body.strip() != ""
     for entry in results:
-        assert set(entry.keys()) == {"pdf", "output", "status"}
-        assert entry["status"] == "success"
+        assert entry.error is None
+        assert entry.output is not None
 
 
 def test_batch_analyze_returns_empty_list_when_no_pdfs(tmp_path: Path) -> None:
@@ -334,3 +343,152 @@ def test_batch_analyze_returns_empty_list_when_no_pdfs(tmp_path: Path) -> None:
 
     assert results == []
     assert provider.calls.count("prepare") == 0
+
+
+def test_batch_analyze_failed_paper_writes_no_output_file(tmp_path: Path) -> None:
+    pdf_folder = tmp_path / "pdfs"
+    pdf_folder.mkdir()
+    (pdf_folder / "paper1.pdf").write_bytes(b"fake-pdf-1")
+    (pdf_folder / "paper2.pdf").write_bytes(b"fake-pdf-2")
+    output_folder = tmp_path / "out"
+
+    provider = FakeProvider(
+        [
+            FakeCompletion(text="", exc=RuntimeError("boom")),
+            FakeCompletion(text="T1b"),
+            FakeCompletion(text="T2b"),
+        ]
+    )
+    analyzer = make_analyzer(tmp_path, provider)
+
+    analyzer.batch_analyze(str(pdf_folder), str(output_folder))
+
+    md_files = list(output_folder.glob("*.md"))
+    assert len(md_files) == 1
+
+
+def test_batch_analyze_reports_failure_entry(tmp_path: Path) -> None:
+    pdf_folder = tmp_path / "pdfs"
+    pdf_folder.mkdir()
+    (pdf_folder / "paper1.pdf").write_bytes(b"fake-pdf-1")
+    (pdf_folder / "paper2.pdf").write_bytes(b"fake-pdf-2")
+    output_folder = tmp_path / "out"
+
+    provider = FakeProvider(
+        [
+            FakeCompletion(text="", exc=RuntimeError("boom")),
+            FakeCompletion(text="T1b"),
+            FakeCompletion(text="T2b"),
+        ]
+    )
+    analyzer = make_analyzer(tmp_path, provider)
+
+    results = analyzer.batch_analyze(str(pdf_folder), str(output_folder))
+
+    by_pdf = {entry.pdf: entry for entry in results}
+    failed = by_pdf["paper1.pdf"]
+    succeeded = by_pdf["paper2.pdf"]
+
+    assert failed.output is None
+    assert failed.error is not None
+    assert "boom" in failed.error
+
+    assert succeeded.error is None
+    assert succeeded.output is not None
+    assert (output_folder / succeeded.output).exists()
+
+
+def test_batch_analyze_continues_after_failure(tmp_path: Path) -> None:
+    pdf_folder = tmp_path / "pdfs"
+    pdf_folder.mkdir()
+    (pdf_folder / "paper1.pdf").write_bytes(b"fake-pdf-1")
+    (pdf_folder / "paper2.pdf").write_bytes(b"fake-pdf-2")
+    output_folder = tmp_path / "out"
+
+    provider = FakeProvider(
+        [
+            FakeCompletion(text="", exc=RuntimeError("boom")),
+            FakeCompletion(text="T1b"),
+            FakeCompletion(text="T2b"),
+        ]
+    )
+    analyzer = make_analyzer(tmp_path, provider)
+
+    results = analyzer.batch_analyze(str(pdf_folder), str(output_folder))
+
+    assert len(results) == 2
+    assert provider.calls.count("complete") == 3
+
+
+def test_batch_summary_reports_success_and_failure_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pdf_folder = tmp_path / "pdfs"
+    pdf_folder.mkdir()
+    (pdf_folder / "paper1.pdf").write_bytes(b"fake-pdf-1")
+    (pdf_folder / "paper2.pdf").write_bytes(b"fake-pdf-2")
+    output_folder = tmp_path / "out"
+
+    provider = FakeProvider(
+        [
+            FakeCompletion(text="", exc=RuntimeError("boom")),
+            FakeCompletion(text="T1b"),
+            FakeCompletion(text="T2b"),
+        ]
+    )
+    analyzer = make_analyzer(tmp_path, provider)
+
+    analyzer.batch_analyze(str(pdf_folder), str(output_folder))
+
+    captured = capsys.readouterr()
+    assert "Succeeded: 1" in captured.out
+    assert "Failed: 1" in captured.out
+    assert "Batch analysis complete!" not in captured.out
+
+
+def test_partial_cost_of_failed_paper_is_counted_in_total(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pdf_folder = tmp_path / "pdfs"
+    pdf_folder.mkdir()
+    (pdf_folder / "paper1.pdf").write_bytes(b"fake-pdf-1")
+    output_folder = tmp_path / "out"
+
+    provider = FakeProvider(
+        [
+            FakeCompletion(text="T1a", cost_usd=0.001),
+            FakeCompletion(text="", exc=RuntimeError("boom")),
+        ]
+    )
+    analyzer = make_analyzer(tmp_path, provider)
+
+    analyzer.batch_analyze(str(pdf_folder), str(output_folder))
+
+    captured = capsys.readouterr()
+    assert "0.0010" in captured.out
+
+
+def test_batch_frontmatter_contains_provider(tmp_path: Path) -> None:
+    pdf_folder = tmp_path / "pdfs"
+    pdf_folder.mkdir()
+    (pdf_folder / "paper1.pdf").write_bytes(b"fake-pdf-1")
+    output_folder = tmp_path / "out"
+
+    provider = FakeProvider([FakeCompletion(text="T1a"), FakeCompletion(text="T2a")])
+    analyzer = make_analyzer(
+        tmp_path,
+        provider,
+        tier1_model="model-one",
+        tier2_model="model-two",
+        provider_name="openrouter",
+    )
+
+    analyzer.batch_analyze(str(pdf_folder), str(output_folder))
+
+    md_files = list(output_folder.glob("*.md"))
+    assert len(md_files) == 1
+    content = md_files[0].read_text(encoding="utf-8")
+    assert "provider: openrouter" in content
+    assert "source: paper1.pdf" in content
+    assert "tier1_model: model-one" in content
+    assert "tier2_model: model-two" in content
